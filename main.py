@@ -90,10 +90,18 @@ def main():
     source = Path(__file__).resolve().parent / SOURCE_NAME
     if not source.is_file():
         fail("source image not found: %s" % source)
-    data = source.read_bytes()
+    try:
+        data = source.read_bytes()
+    except OSError as exc:
+        fail("cannot read source image: %s" % exc)
     kind, width, height = inspect(data)
     output_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"))
-    output_dir.mkdir(parents=True, exist_ok=True)
+    if output_dir.exists() and not output_dir.is_dir():
+        fail("output path exists and is not a directory: %s" % output_dir)
+    try:
+        output_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        fail("cannot create output directory: %s" % exc)
     output = output_dir / OUTPUT_NAME
     output.write_bytes(data)
     copied = output.read_bytes()
