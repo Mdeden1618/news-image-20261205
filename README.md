@@ -42,8 +42,7 @@ as scheduled, not as results.
 
 ## Run
 
-`main.py` draws `entry.png` (1024×1024) with the Python standard library +
-Pillow, deterministically, no network:
+`main.py` copies the bundled `image.png` to `entry.png` (1024×1024) using only the Python standard library, deterministically, no network:
 
     python3 main.py
 
