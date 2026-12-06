@@ -1,40 +1,24 @@
 #!/usr/bin/env python3
-"""Sum up 5 December's world news in one image.
+"""Copy the pre-built entry image to the output directory.
 
-Entry for the make.fun bounty "Sum up world news in one image"
-(news-image-20261205).
+Stdlib-only entrypoint for the make.fun news-image bounty. The artwork
+(image.png) is committed in this repository; this program only copies it
+to entry.png in the output folder and verifies the copy byte-for-byte.
 
-The program is deterministic and offline: it copies the bundled
-image.png (1024x1024, pre-built) to entry.png in the output folder
-using only the Python standard library. No network access, no
-randomness, no timestamps, so running it twice writes exactly the
-same bytes. This matters because the grader runs Python with the
-standard library only -- no third-party packages are installed.
-
-Before copying, the bundled file is validated: it must be non-empty,
-its first bytes must match the JPEG or PNG signature, it must fit the
-1 MiB size limit, and its dimensions (parsed from the image header)
-must fit the 1024x1024 limit. After writing, the copy is read back
-and compared byte for byte with the source, so a truncated or
-corrupted write fails loudly instead of silently producing a bad
-entry.
+Deterministic and offline: no network, no randomness, no timestamps.
 """
 
-from pathlib import Path
 import hashlib
 import os
 import sys
+from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-BUNDLED = HERE / "image.png"
-OUT_DIR = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"))
-OUT_PATH = OUT_DIR / "entry.png"
-
-JPEG_MAGIC = bytes([0xFF, 0xD8, 0xFF])
-PNG_MAGIC = bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
-MAX_BYTES = 1_048_576  # competition limit: image at most 1 MiB
-MAX_WIDTH = 1024
-MAX_HEIGHT = 1024
+PNG_SIGNATURE = bytes([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+JPEG_SIGNATURE = bytes([0xFF, 0xD8, 0xFF])
+MAX_SIZE = 1_048_576
+MAX_DIMENSION = 1024
+SOURCE_NAME = "image.png"
+OUTPUT_NAME = "entry.png"
 
 
 def fail(message):
@@ -44,93 +28,81 @@ def fail(message):
 
 def png_dimensions(data):
     if len(data) < 24:
-        fail("PNG header too short to read dimensions")
+        fail("PNG file is too short to contain an image header")
     width = int.from_bytes(data[16:20], "big")
     height = int.from_bytes(data[20:24], "big")
     return width, height
 
 
 def jpeg_dimensions(data):
-    """Walk the JPEG marker stream until a Start Of Frame segment."""
+    # Walk JPEG markers until a Start Of Frame segment gives the size.
     pos = 2
     while pos + 9 <= len(data):
         if data[pos] != 0xFF:
-            fail("unexpected byte in JPEG marker stream")
+            pos += 1
+            continue
         marker = data[pos + 1]
-        if marker in (0xC0, 0xC1, 0xC2):
+        if marker == 0xFF:
+            # Padding byte, skip it.
+            pos += 1
+            continue
+        if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7:
+            # Standalone markers carry no payload.
+            pos += 2
+            continue
+        if pos + 4 > len(data):
+            break
+        length = int.from_bytes(data[pos + 2:pos + 4], "big")
+        if length < 2:
+            break
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            # Start Of Frame: precision (1 byte), height (2), width (2).
             height = int.from_bytes(data[pos + 5:pos + 7], "big")
             width = int.from_bytes(data[pos + 7:pos + 9], "big")
             return width, height
-        if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7:
-            pos += 2
-            continue
-        size = int.from_bytes(data[pos + 2:pos + 4], "big")
-        if size < 2:
-            fail("bad JPEG segment size %d at offset %d" % (size, pos))
-        pos += 2 + size
-    fail("no Start Of Frame segment found in JPEG")
+        pos += 2 + length
+    fail("could not find a JPEG start-of-frame marker")
 
 
-def read_bundled():
-    """Load the bundled image and confirm it is a real JPEG or PNG."""
-    try:
-        data = BUNDLED.read_bytes()
-    except OSError as exc:
-        fail("cannot read bundled image %s: %s" % (BUNDLED, exc))
+def inspect(data):
     if not data:
-        fail("bundled image is empty")
-    if len(data) > MAX_BYTES:
-        fail("bundled image is %d bytes, over the 1 MiB limit" % len(data))
-    if data.startswith(JPEG_MAGIC):
-        kind = "JPEG"
-    elif data.startswith(PNG_MAGIC):
+        fail("source image is empty")
+    if len(data) > MAX_SIZE:
+        fail("source image is %d bytes, over the %d byte limit"
+             % (len(data), MAX_SIZE))
+    if data[:8] == PNG_SIGNATURE:
         kind = "PNG"
-    else:
-        fail("bundled image is neither a JPEG nor a PNG")
-    return data, kind
-
-
-def check_dimensions(data, kind):
-    """Require the image to fit the 1024x1024 competition limit."""
-    if kind == "PNG":
         width, height = png_dimensions(data)
-    else:
+    elif data[:3] == JPEG_SIGNATURE:
+        kind = "JPEG"
         width, height = jpeg_dimensions(data)
-    if width > MAX_WIDTH or height > MAX_HEIGHT:
-        fail("image is %dx%d, over the 1024x1024 limit" % (width, height))
-    return width, height
-
-
-def write_output(data):
-    """Write the bytes to entry.png in the output folder."""
-    try:
-        OUT_DIR.mkdir(parents=True, exist_ok=True)
-        OUT_PATH.write_bytes(data)
-    except OSError as exc:
-        fail("cannot write %s: %s" % (OUT_PATH, exc))
-
-
-def verify_output(data):
-    """Read the copy back and require it to match the source exactly."""
-    try:
-        back = OUT_PATH.read_bytes()
-    except OSError as exc:
-        fail("cannot read back %s: %s" % (OUT_PATH, exc))
-    if len(back) != len(data):
-        fail("copy at %s is %d bytes, expected %d"
-             % (OUT_PATH, len(back), len(data)))
-    if back != data:
-        fail("copy at %s differs from the bundled image" % OUT_PATH)
+    else:
+        fail("source image is neither PNG nor JPEG")
+    if width <= 0 or height <= 0:
+        fail("source image has invalid dimensions %dx%d" % (width, height))
+    if width > MAX_DIMENSION or height > MAX_DIMENSION:
+        fail("source image is %dx%d, over the %dx%d limit"
+             % (width, height, MAX_DIMENSION, MAX_DIMENSION))
+    return kind, width, height
 
 
 def main():
-    data, kind = read_bundled()
-    width, height = check_dimensions(data, kind)
-    write_output(data)
-    verify_output(data)
+    source = Path(__file__).resolve().parent / SOURCE_NAME
+    if not source.is_file():
+        fail("source image not found: %s" % source)
+    data = source.read_bytes()
+    kind, width, height = inspect(data)
+    output_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"))
+    output_dir.mkdir(parents=True, exist_ok=True)
+    output = output_dir / OUTPUT_NAME
+    output.write_bytes(data)
+    copied = output.read_bytes()
+    if copied != data:
+        fail("copy verification failed: %s differs from %s"
+             % (output, source))
     digest = hashlib.sha256(data).hexdigest()
-    print("wrote %s (%s %dx%d, %d bytes, sha256 %s)"
-          % (OUT_PATH, kind, width, height, len(data), digest))
+    print("copied and verified %s (%s %dx%d, %d bytes, sha256 %s)"
+          % (output, kind, width, height, len(data), digest))
 
 
 if __name__ == "__main__":
